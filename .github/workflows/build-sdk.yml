@@ -32,6 +32,9 @@ jobs:
       XTOOL_VERSION: ${{ matrix.xtool }}
       XTOOL_SHA256: ${{ matrix.sha256 }}
       XCODE_VERSION: ${{ inputs.xcode }}
+      # The CLI entry point (what Homebrew links). Contents/MacOS/xtool without
+      # XTL_CLI=1 starts the GUI app and waits forever on a headless runner.
+      XTOOL: ./xtool.app/Contents/Resources/bin/xtool
     steps:
       - name: Show the Xcode that will be used
         run: |
@@ -39,20 +42,23 @@ jobs:
           "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer/usr/bin/xcodebuild" -version
 
       - name: Download xtool (macOS build) and verify its checksum
+        timeout-minutes: 5
         run: |
           curl -fsSL -o xtool.app.zip \
             "https://github.com/xtool-org/xtool/releases/download/${XTOOL_VERSION}/xtool.app.zip"
           echo "${XTOOL_SHA256}  xtool.app.zip" | shasum -a 256 -c -
           unzip -q xtool.app.zip
-          ./xtool.app/Contents/MacOS/xtool --version
+          "$XTOOL" --version
 
       - name: Build slim SDK for an x86_64 Linux host
+        timeout-minutes: 30
         run: |
-          ./xtool.app/Contents/MacOS/xtool sdk build \
+          "$XTOOL" sdk build \
             "/Applications/Xcode_${XCODE_VERSION}.app" out --arch x86_64
           cat out/darwin.xtoolsdk/darwin-sdk-version.txt
 
       - name: Pack (tar keeps symlinks, which artifact zips would lose)
+        timeout-minutes: 10
         run: |
           name="darwin-xcode${XCODE_VERSION}-xtool${XTOOL_VERSION}.xtoolsdk.tar.zst"
           tar -C out -cf - darwin.xtoolsdk | zstd -T0 -10 -o "$name"
