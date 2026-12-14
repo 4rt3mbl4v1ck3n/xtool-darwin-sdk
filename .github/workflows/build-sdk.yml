@@ -1,6 +1,8 @@
 # Builds xtool's slim Darwin SDK from the Xcode that GitHub's macOS runner
 # already has installed, so no Apple ID / Xcode.xip download is needed.
-# The SDK contains Apple software: keep this repo and its artifacts PRIVATE.
+# The SDK contains Apple software, so it is never uploaded in the clear: it is
+# streamed straight into age encryption for the key in age-recipient.txt, whose
+# private half exists only on the owner's machine.
 name: Build xtool Darwin SDK
 
 on:
@@ -36,6 +38,11 @@ jobs:
       # XTL_CLI=1 starts the GUI app and waits forever on a headless runner.
       XTOOL: ./xtool.app/Contents/Resources/bin/xtool
     steps:
+      - name: Check out (for age-recipient.txt)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Show the Xcode that will be used
         run: |
           ls -d /Applications/Xcode*.app
@@ -57,21 +64,33 @@ jobs:
             "/Applications/Xcode_${XCODE_VERSION}.app" out --arch x86_64
           cat out/darwin.xtoolsdk/darwin-sdk-version.txt
 
-      - name: Pack (tar keeps symlinks, which artifact zips would lose)
+      - name: Install age and verify its checksum
+        timeout-minutes: 5
+        run: |
+          curl -fsSL -o age.tar.gz \
+            "https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-darwin-arm64.tar.gz"
+          echo "4df1e454ac5385da12332df159e74c1c834cd59aac80dc084d0dcac3a9ce4876  age.tar.gz" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/age" && tar -xzf age.tar.gz -C "$RUNNER_TEMP/age" --strip-components=1
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+
+      - name: Pack and encrypt (tar keeps symlinks; only the encrypted file is kept)
         timeout-minutes: 10
         run: |
-          name="darwin-xcode${XCODE_VERSION}-xtool${XTOOL_VERSION}.xtoolsdk.tar.zst"
-          tar -C out -cf - darwin.xtoolsdk | zstd -T0 -10 -o "$name"
+          set -o pipefail
+          name="darwin-xcode${XCODE_VERSION}-xtool${XTOOL_VERSION}.xtoolsdk.tar.zst.age"
+          du -sh out/darwin.xtoolsdk
+          tar -C out -cf - darwin.xtoolsdk | zstd -T0 -10 | age -R age-recipient.txt -o "$name"
+          rm -rf out
           shasum -a 256 "$name" | tee "$name.sha256"
-          du -sh out/darwin.xtoolsdk "$name"
+          du -sh "$name"
 
-      - name: Upload
+      - name: Upload (encrypted only)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: darwin-sdk-xtool-${{ matrix.xtool }}
           path: |
-            darwin-*.xtoolsdk.tar.zst
-            darwin-*.xtoolsdk.tar.zst.sha256
+            darwin-*.xtoolsdk.tar.zst.age
+            darwin-*.xtoolsdk.tar.zst.age.sha256
           if-no-files-found: error
           compression-level: 0
           # Short-lived on purpose: download it, then it expires.
