@@ -1,0 +1,72 @@
+# Builds xtool's slim Darwin SDK from the Xcode that GitHub's macOS runner
+# already has installed, so no Apple ID / Xcode.xip download is needed.
+# The SDK contains Apple software: keep this repo and its artifacts PRIVATE.
+name: Build xtool Darwin SDK
+
+on:
+  workflow_dispatch:
+    inputs:
+      xcode:
+        description: Xcode version on the runner (/Applications/Xcode_<version>.app)
+        default: "27.1"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  sdk:
+    name: SDK for xtool ${{ matrix.xtool }}
+    runs-on: xcode-27
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # SDK formats differ between xtool versions (sdkEpoch 4 vs 6), so build one per version.
+          - xtool: "1.24.0"
+            sha256: a56e98d69dea02a97a17e609f0ae8771c57ffaab23f1d62513fd9ada222026b3
+          - xtool: "2.0.0-beta.2"
+            sha256: 93e780e4b4f96ba6d48b365bdfe9ae501f111f5dbb751a0d34b9e1317f5428db
+    env:
+      XTOOL_VERSION: ${{ matrix.xtool }}
+      XTOOL_SHA256: ${{ matrix.sha256 }}
+      XCODE_VERSION: ${{ inputs.xcode }}
+    steps:
+      - name: Show the Xcode that will be used
+        run: |
+          ls -d /Applications/Xcode*.app
+          "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer/usr/bin/xcodebuild" -version
+
+      - name: Download xtool (macOS build) and verify its checksum
+        run: |
+          curl -fsSL -o xtool.app.zip \
+            "https://github.com/xtool-org/xtool/releases/download/${XTOOL_VERSION}/xtool.app.zip"
+          echo "${XTOOL_SHA256}  xtool.app.zip" | shasum -a 256 -c -
+          unzip -q xtool.app.zip
+          ./xtool.app/Contents/MacOS/xtool --version
+
+      - name: Build slim SDK for an x86_64 Linux host
+        run: |
+          ./xtool.app/Contents/MacOS/xtool sdk build \
+            "/Applications/Xcode_${XCODE_VERSION}.app" out --arch x86_64
+          cat out/darwin.xtoolsdk/darwin-sdk-version.txt
+
+      - name: Pack (tar keeps symlinks, which artifact zips would lose)
+        run: |
+          name="darwin-xcode${XCODE_VERSION}-xtool${XTOOL_VERSION}.xtoolsdk.tar.zst"
+          tar -C out -cf - darwin.xtoolsdk | zstd -T0 -10 -o "$name"
+          shasum -a 256 "$name" | tee "$name.sha256"
+          du -sh out/darwin.xtoolsdk "$name"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: darwin-sdk-xtool-${{ matrix.xtool }}
+          path: |
+            darwin-*.xtoolsdk.tar.zst
+            darwin-*.xtoolsdk.tar.zst.sha256
+          if-no-files-found: error
+          compression-level: 0
+          # Short-lived on purpose: download it, then it expires.
+          retention-days: 1
